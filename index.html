@@ -1,0 +1,56 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Corte de agua, beta con calles reales</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>html,body{margin:0;height:100%;font:15px/1.4 system-ui,sans-serif}body{display:flex;flex-direction:column}
+header,#r{padding:8px 12px}header b{color:#b3261e}#map{flex:1}button{font:inherit;padding:8px 14px}#r{max-height:30%;overflow:auto}</style></head>
+<body><header><b>Tuberías y válvulas ficticias. No usar en terreno.</b><br>
+Acerca el mapa a tu sector y pulsa <button id="load">Cargar calles</button></header>
+<div id="map"></div><div id="r">El punto azul es el estanque. Después de cargar, toca la calle con la fuga.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const map=L.map('map').setView([-36.842,-73.108],16);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+const layer=L.layerGroup().addTo(map);let C=[],at={},tank,fault=null,bad=new Set();
+load.onclick=async()=>{
+ if(map.getZoom()<16){r.textContent='Acerca más el mapa antes de cargar.';return}
+ r.textContent='Cargando calles…';
+ const b=map.getBounds(),q=`[out:json][timeout:25];way[highway~"^(residential|living_street|unclassified|tertiary|secondary|primary)$"](${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()});out body geom;`;
+ let ways;
+ try{const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
+  if(!res.ok)throw 0;ways=(await res.json()).elements}catch(e){r.textContent='No se pudieron cargar las calles. Espera un momento e inténtalo otra vez.';return}
+ const uses={};ways.forEach(w=>w.nodes.forEach(n=>uses[n]=(uses[n]||0)+1));
+ C=[];at={};fault=null;bad.clear();
+ ways.forEach(w=>{let s=0;for(let i=1;i<w.nodes.length;i++)if(uses[w.nodes[i]]>1||i===w.nodes.length-1){
+  const id=C.length,c={id,name:w.tags.name||'Calle sin nombre',n:[w.nodes[s],w.nodes[i]],p:w.geometry.slice(s,i+1).map(g=>[g.lat,g.lon])};
+  c.v=c.n.map((_,e)=>(w.id+i+e)%5>0);C.push(c);c.n.forEach((n,e)=>(at[n]=at[n]||[]).push([c,e]));s=i}});
+ if(!C.length){r.textContent='No hay calles en esta zona. Mueve el mapa y vuelve a cargar.';return}
+ const top=C.reduce((a,c)=>c.p[0][0]>a.p[0][0]?c:a);tank={n:top.n[0],p:top.p[0]};
+ draw()};
+const key=(c,e)=>c.id+'-'+e,ok=(c,e)=>c.v[e]&&!bad.has(key(c,e));
+function reach(closed,skip){const seen=new Set([tank.n]),q=[tank.n],wet=new Set();
+ while(q.length){const n=q.pop();for(const[c,e]of at[n]){if(skip.has(c)||closed.has(key(c,e)))continue;
+  if(closed.has(key(c,1-e)))continue;wet.add(c);const m=c.n[1-e];if(!seen.has(m)){seen.add(m);q.push(m)}}}return wet}
+function isolate(f){const iso=new Set([f]),close=new Map(),q=[],done=new Set();let feeds=false;
+ [0,1].forEach(e=>ok(f,e)?close.set(key(f,e),[f,e]):q.push(f.n[e]));
+ while(q.length){const n=q.pop();if(done.has(n))continue;done.add(n);if(n===tank.n)feeds=true;
+  for(const[c,e]of at[n]){if(ok(c,e)){close.set(key(c,e),[c,e]);continue}
+   iso.add(c);if(ok(c,1-e))close.set(key(c,1-e),[c,1-e]);else q.push(c.n[1-e])}}
+ return{iso,close,feeds}}
+const spot=(c,e)=>{const p=c.p,a=e?p[p.length-1]:p[0],b=e?p[p.length-2]:p[1];return[a[0]+(b[0]-a[0])*.3,a[1]+(b[1]-a[1])*.3]};
+function draw(){layer.clearLayers();let res=null,dry=new Set();
+ if(fault){res=isolate(fault);const base=reach(new Set(),new Set()),wet=res.feeds?new Set():reach(new Set(res.close.keys()),res.iso);
+  base.forEach(c=>{if(!wet.has(c))dry.add(c)});res.iso.forEach(c=>dry.add(c))}
+ C.forEach(c=>{L.polyline(c.p,{color:c===fault?'#d62f20':dry.has(c)?'#f0a500':'#0a6fc2',weight:6}).addTo(layer);
+  L.polyline(c.p,{opacity:0,weight:22}).on('click',()=>{fault=c;draw()}).addTo(layer)});
+ C.forEach(c=>[0,1].forEach(e=>{if(!c.v[e])return;const k=key(c,e);
+  L.circleMarker(spot(c,e),{radius:6,weight:2,color:'#222',fillOpacity:1,fillColor:bad.has(k)?'#777':res&&res.close.has(k)?'#d62f20':'#fff'})
+  .on('click',()=>{bad.has(k)?bad.delete(k):bad.add(k);draw()}).addTo(layer)}));
+ L.circleMarker(tank.p,{radius:12,color:'#fff',fillOpacity:1,fillColor:'#0a6fc2'}).bindTooltip('Estanque ficticio').addTo(layer);
+ if(!res){r.textContent='Toca la calle con la fuga. Toca una válvula para marcarla como mala.';return}
+ const list=[...res.close.values()].map(([c])=>c.name),names=[...new Set([...dry].map(c=>c.name))];
+ r.innerHTML='';const add=t=>{const p=document.createElement('div');p.textContent=t;r.appendChild(p)};
+ add('Fuga en: '+fault.name);
+ add(res.feeds?'No hay válvula operativa entre la fuga y el estanque. Derivar.':`Cerrar ${res.close.size} válvulas (rojas) en: ${[...new Set(list)].join(', ')}.`);
+ add('Sin agua: '+names.join(', ')+'.')}
+</script></body></html>
